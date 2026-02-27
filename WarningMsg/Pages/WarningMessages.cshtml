@@ -1,0 +1,204 @@
+@page
+@model WarningMsg.Pages.WarningMessagesModel
+@{
+    ViewData["Title"] = "Warning Messages";
+    var grouped = Model.Records
+        .GroupBy(r => r.Vessel)
+        .OrderBy(g => g.Key)
+        .ToList();
+}
+
+<h2>Warning Messages</h2>
+
+<section class="mb-4 p-3 border rounded">
+    <h4>Section 1 - Query Criteria</h4>
+    <form method="post" asp-page-handler="Query" class="row gy-2 gx-3 align-items-end">
+        @Html.AntiForgeryToken()
+        <div class="col-md-4">
+            <label class="form-label" asp-for="QryVsl">QryVsl</label>
+            <select class="form-select" asp-for="QryVsl">
+                @foreach (var vessel in Model.VesselOptions)
+                {
+                    <option value="@vessel">@vessel</option>
+                }
+            </select>
+            <span class="text-danger" asp-validation-for="QryVsl"></span>
+        </div>
+
+        <div class="col-md-3">
+            <div class="form-check mt-4">
+                <input class="form-check-input" asp-for="ChkLatestVoy" type="checkbox" />
+                <label class="form-check-label" asp-for="ChkLatestVoy">ChkLatestVoy</label>
+            </div>
+        </div>
+
+        <div class="col-md-2">
+            <button type="submit" class="btn btn-primary w-100">Query</button>
+        </div>
+    </form>
+</section>
+
+<section class="p-3 border rounded">
+    <h4>Section 2 - Results</h4>
+
+    <div id="statusMessage" class="mb-2"></div>
+
+    @if (Model.Records.Count == 0)
+    {
+        <div class="text-muted">No records loaded. Use Query to fetch records from database.</div>
+    }
+    else
+    {
+        @foreach (var vesselGroup in grouped)
+        {
+            <details class="mb-3" open>
+                <summary class="fw-semibold">@vesselGroup.Key (@vesselGroup.Count())</summary>
+                <div class="table-responsive mt-2">
+                    <table class="table table-sm table-bordered align-middle">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Vessel</th>
+                                <th>Voyage number</th>
+                                <th>Type</th>
+                                <th>Charterer</th>
+                                <th>Port Name</th>
+                                <th>Port Type</th>
+                                <th>Cargo</th>
+                                <th>Qty</th>
+                                <th>ATA/ETA</th>
+                                <th>ATD/ETD</th>
+                                <th>loadstamp</th>
+                                <th>Warningmessage</th>
+                                <th>QA checked</th>
+                                <th>QA approved</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in vesselGroup
+                                .OrderByDescending(r => r.VoyageNumber)
+                                .ThenByDescending(r => r.Loadstamp))
+                            {
+                                <tr data-record-id="@item.RecordId">
+                                    <td>@item.Vessel</td>
+                                    <td>@item.VoyageNumber</td>
+                                    <td>@item.Type</td>
+                                    <td>@item.Charterer</td>
+                                    <td>@item.PortName</td>
+                                    <td>@item.PortType</td>
+                                    <td>@item.Cargo</td>
+                                    <td>@item.Qty</td>
+                                    <td>@(item.AtaEta?.ToString("dd/MM/yyyy") ?? string.Empty)</td>
+                                    <td>@(item.AtdEtd?.ToString("dd/MM/yyyy") ?? string.Empty)</td>
+                                    <td>@item.Loadstamp.ToString("dd/MM/yyyy")</td>
+                                    <td style="min-width:280px; max-width:350px;">
+                                        <textarea class="form-control warning-message" maxlength="500" rows="2">@item.WarningMessage</textarea>
+                                    </td>
+                                    <td class="text-center">
+                                        <input type="checkbox" class="form-check-input qa-checked" checked="@item.QaChecked" />
+                                    </td>
+                                    <td class="text-center">
+                                        <input type="checkbox" class="form-check-input qa-approved" checked="@item.QaApproved" />
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+        }
+
+        <div class="d-flex gap-2 mt-3">
+            <button id="btnSubmit" type="button" class="btn btn-success">Submit</button>
+            <button id="btnClear" type="button" class="btn btn-secondary">Clear</button>
+        </div>
+    }
+</section>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+    <script>
+        (function () {
+            // Collect all editable rows in the result grid.
+            const rows = Array.from(document.querySelectorAll('tr[data-record-id]'));
+            if (rows.length === 0) {
+                return;
+            }
+
+            const status = document.getElementById('statusMessage');
+            const btnSubmit = document.getElementById('btnSubmit');
+            const btnClear = document.getElementById('btnClear');
+            const token = document.querySelector('input[name="__RequestVerificationToken"]')?.value || '';
+
+            // Keep original values so Clear can restore the last queried/saved state.
+            const originalValues = rows.map(row => ({
+                recordId: Number(row.dataset.recordId),
+                warningMessage: row.querySelector('.warning-message').value,
+                qaChecked: row.querySelector('.qa-checked').checked,
+                qaApproved: row.querySelector('.qa-approved').checked
+            }));
+
+            function setStatus(message, isError) {
+                status.textContent = message;
+                status.className = isError ? 'text-danger mb-2' : 'text-success mb-2';
+            }
+
+            function collectUpdates() {
+                return rows.map(row => ({
+                    recordId: Number(row.dataset.recordId),
+                    warningMessage: row.querySelector('.warning-message').value,
+                    qaChecked: row.querySelector('.qa-checked').checked,
+                    qaApproved: row.querySelector('.qa-approved').checked
+                }));
+            }
+
+            btnSubmit.addEventListener('click', async () => {
+                btnSubmit.disabled = true;
+                setStatus('Saving...', false);
+                console.debug('Warning messages save started. Row count:', rows.length);
+
+                try {
+                    const response = await fetch('@Url.Page("./WarningMessages", "Save")', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'RequestVerificationToken': token
+                        },
+                        body: JSON.stringify({ updates: collectUpdates() })
+                    });
+
+                    const json = await response.json();
+
+                    if (!response.ok || !json.success) {
+                        console.error('Warning messages save failed.', json);
+                        setStatus(json.message || 'Save failed.', true);
+                        return;
+                    }
+
+                    console.debug('Warning messages save completed.', json);
+                    setStatus(json.message || 'Save completed.', false);
+                    const latest = collectUpdates();
+                    for (let i = 0; i < originalValues.length; i++) {
+                        originalValues[i] = latest[i];
+                    }
+                } catch (error) {
+                    console.error('Warning messages save threw an exception.', error);
+                    setStatus('Save failed.', true);
+                } finally {
+                    btnSubmit.disabled = false;
+                }
+            });
+
+            btnClear.addEventListener('click', () => {
+                console.debug('Clear clicked. Restoring original values.');
+                for (let i = 0; i < rows.length; i++) {
+                    const row = rows[i];
+                    const original = originalValues[i];
+                    row.querySelector('.warning-message').value = original.warningMessage;
+                    row.querySelector('.qa-checked').checked = original.qaChecked;
+                    row.querySelector('.qa-approved').checked = original.qaApproved;
+                }
+                setStatus('Values restored to last queried/saved state.', false);
+            });
+        })();
+    </script>
+}
